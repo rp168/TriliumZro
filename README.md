@@ -1,8 +1,8 @@
 # TriliumZro
 
-[TriliumNext](https://github.com/TriliumNext/Trilium) 的第三方 Android 客户端外壳：一个只做界面增强的 WebView 壳。
+适配 TriliumNext 的第三方 Android 客户端。
 
-**服务器端与网页端一行都不改。** 所有改动都在客户端的注入层（CSS / JS 注入到 WebView），换到浏览器、官方桌面版或其他客户端，服务器返回的东西与原来完全一致；服务器升级降级也不受影响。
+不改服务器端与网页端。 所有改动都在客户端的注入层，不影响服务器端；服务器升级降级也不受影响。
 
 > 非官方项目，与 Trilium / TriliumNext 团队无关。
 
