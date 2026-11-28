@@ -70,6 +70,43 @@ class MainActivity : Activity() {
     private var pendingRemember = true
     private var pendingSubmitted = false
     private var fillAttempts = 0
+    private val vault by lazy { CredentialVault(this) }
+    private var pendingServer: String? = null
+    private var automaticAttempted = false
+    private var automaticLogin = false
+
+    private fun trustedLoginPage(): Boolean {
+        val current = Uri.parse(web.url ?: return false)
+        val base = Uri.parse(serverUrl())
+        return current.scheme == base.scheme && current.host == base.host &&
+            current.port == base.port && current.userInfo == null &&
+            (current.path ?: "/").startsWith(base.path ?: "/")
+    }
+
+    private fun suspendAutoLogin() {
+        getSharedPreferences("zrq", 0).edit().putBoolean("autoLoginPaused", true).apply()
+        pendingPass = null
+        pendingSubmitted = false
+    }
+
+    private fun finishLogin() {
+        if (!trustedLoginPage()) return
+        val password = pendingPass
+        val server = pendingServer
+        if (password != null && server == serverUrl()) {
+            if (pendingRemember) {
+                try { vault.save(server, password) } catch (_: Exception) {
+                    Toast.makeText(this, "无法安全保存密码，请下次手动登录", Toast.LENGTH_LONG).show()
+                }
+            } else vault.clear(server)
+        }
+        CookieManager.getInstance().flush()
+        pendingPass = null
+        pendingServer = null
+        pendingSubmitted = false
+        fillAttempts = 0
+        hideSplash()
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -208,8 +245,13 @@ class MainActivity : Activity() {
                 if (!u.startsWith("http://") && !u.startsWith("https://")) u = "https://" + u
                 if (!u.endsWith("/")) u += "/"
                 getSharedPreferences("zrq", 0).edit().putString("server", u).apply()
+                automaticAttempted = false
+                automaticLogin = false
+                getSharedPreferences("zrq", 0).edit().putBoolean("autoLoginPaused", false).apply()
+                pendingServer = u
                 pendingPass = pass ?: ""
                 pendingRemember = (rem ?: "1") != "0"
+                if (!pendingRemember) vault.clear(u)
                 pendingSubmitted = false
                 fillAttempts = 0
                 runOnUiThread {
@@ -232,7 +274,10 @@ class MainActivity : Activity() {
             @android.webkit.JavascriptInterface
             fun loginFailed() {
                 runOnUiThread {
+                    if (!trustedLoginPage()) return@runOnUiThread
+                    suspendAutoLogin()
                     pendingPass = null
+                    pendingServer = null
                     pendingSubmitted = false
                     fillAttempts = 0
                     hideSplash()
@@ -250,6 +295,21 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     if (offline) return@runOnUiThread
                     if (pendingPass != null || pendingSubmitted) return@runOnUiThread
+                    if (!trustedLoginPage()) return@runOnUiThread
+                    val paused = getSharedPreferences("zrq", 0).getBoolean("autoLoginPaused", false)
+                    val saved = if (!paused && !automaticAttempted) runCatching { vault.load(serverUrl()) }.getOrNull() else null
+                    if (!saved.isNullOrEmpty()) {
+                        automaticAttempted = true
+                        automaticLogin = true
+                        pendingServer = serverUrl()
+                        pendingPass = saved
+                        pendingRemember = true
+                        pendingSubmitted = false
+                        fillAttempts = 1
+                        showSplash()
+                        web.evaluateJavascript(fillLoginScript(saved, true), null)
+                        return@runOnUiThread
+                    }
                     // 先盖上原生遮罩再换页：loadDataWithBaseURL 渲染完之前，
                     // WebView 里还是服务器页面，不盖就会闪一下。
                     showLogin(cover = true)
@@ -260,11 +320,13 @@ class MainActivity : Activity() {
             @android.webkit.JavascriptInterface
             fun loggedIn() {
                 runOnUiThread {
-                    pendingPass = null
-                    pendingSubmitted = false
-                    fillAttempts = 0
-                    hideSplash()
+                    finishLogin()
                 }
+            }
+
+            @android.webkit.JavascriptInterface
+            fun logoutRequested() {
+                runOnUiThread { if (trustedLoginPage()) suspendAutoLogin() }
             }
 
             @android.webkit.JavascriptInterface
@@ -307,7 +369,8 @@ class MainActivity : Activity() {
                 error: android.net.http.SslError
             ) {
                 val host = Uri.parse(error.url ?: "").host ?: ""
-                if (isOwnHost(host)) handler.proceed() else handler.cancel()
+                // Stored passwords must never be sent across an untrusted TLS connection.
+                handler.cancel()
             }
 
             override fun onReceivedError(
@@ -333,6 +396,7 @@ class MainActivity : Activity() {
 
             override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
                 if (url.startsWith("about:")) return   // our own offline page
+                if (Uri.parse(url).path?.trimEnd('/')?.endsWith("/logout") == true && trustedLoginPage()) suspendAutoLogin()
                 bar.progress = 5
                 bar.visibility = View.VISIBLE
                 view.evaluateJavascript(versionPrelude(), null)
@@ -365,14 +429,8 @@ class MainActivity : Activity() {
                 // so a single fill is too early. Submitted and we are off the
                 // login route? Then the password is spent. Otherwise let the
                 // script keep looking for the form and submit it once.
-                if (pendingSubmitted && !url.contains("login", ignoreCase = true)) {
-                    pendingPass = null
-                    pendingSubmitted = false
-                    fillAttempts = 0
-                    hideSplash()
-                }
                 val pp = pendingPass
-                if (pp != null && fillAttempts < 3) {
+                if (pp != null && trustedLoginPage() && fillAttempts < 3) {
                     fillAttempts++
                     view.evaluateJavascript(fillLoginScript(pp, pendingRemember), null)
                 }
@@ -522,6 +580,7 @@ class MainActivity : Activity() {
     }
 
     private fun connect() {
+        automaticAttempted = false
         offline = false
         bar.visibility = View.VISIBLE
         bar.progress = 5
@@ -546,7 +605,13 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun showError() = showLogin(true)
+    private fun showError() {
+        pendingPass = null
+        pendingServer = null
+        pendingSubmitted = false
+        fillAttempts = 0
+        showLogin(true)
+    }
 
     private fun offlinePage(warn: Boolean): String {
         val url = serverUrl().replace("&", "&amp;").replace("<", "&lt;")
@@ -683,6 +748,16 @@ function re(){
               ZRQ.needLogin();
             }catch(e){}
           }
+          document.addEventListener('click',function(e){
+            var a=e.target.closest&&e.target.closest('a[href]');
+            if(a&&/\/logout(?:[?#]|$)/.test(a.href)){try{ZRQ.logoutRequested();}catch(x){}}
+          },true);
+          var oldFetch=window.fetch;
+          window.fetch=function(input,opts){
+            var u=typeof input==='string'?input:(input&&input.url)||'';
+            if(/(?:^|\/)logout(?:[?#]|$)/.test(u)){try{ZRQ.logoutRequested();}catch(x){}}
+            return oldFetch.apply(this,arguments);
+          };
           ensureHide();
           setTimeout(ensureHide, 150);
           setTimeout(chk, 400);
@@ -730,7 +805,7 @@ function re(){
             "if(done)return;" +
             "var el=document.querySelector('input[type=password]');" +
             "if(el&&!submitted){" +
-            "remember();set(el,pass);var f=el.closest('form');" +
+            "remember();set(el,pass);if(!window.__zrqRememberReady){window.__zrqRememberReady=1;return;}var f=el.closest('form');" +
             "try{if(f&&f.requestSubmit)f.requestSubmit();" +
             "else{var b=sbtn();if(b)b.click();else if(f)f.submit();}" +
             "submitted=true;try{ZRQ.loginSubmitted();}catch(e){}}catch(e){}" +
@@ -739,11 +814,11 @@ function re(){
             "var t=(document.body&&document.body.innerText)||'';" +
             "if(/密码不正确|incorrect password|wrong password/i.test(t)){" +
             "clearInterval(iv);window.__zrqFill=0;done=true;try{ZRQ.loginFailed();}catch(e){}return;}" +
-            "if(!document.querySelector('input[type=password]')){" +
+            "if(!document.querySelector('input[type=password]')&&document.querySelector('#app #detail-container, #detail-container, #note-tree')){" +
             "clearInterval(iv);window.__zrqFill=0;done=true;try{ZRQ.loggedIn();}catch(e){}return;}}" +
             "if(!submitted&&Date.now()-started>8000){" +
             "clearInterval(iv);window.__zrqFill=0;done=true;" +
-            "try{if(/login/i.test(location.href))ZRQ.loginFailed();else ZRQ.loggedIn();}catch(e){}return;}" +
+            "try{if(document.querySelector('#detail-container, #note-tree')&&!document.querySelector('input[type=password]'))ZRQ.loggedIn();else ZRQ.loginFailed();}catch(e){}return;}" +
             "if(Date.now()-started>20000){clearInterval(iv);window.__zrqFill=0;done=true;try{ZRQ.loginFailed();}catch(e){}}" +
             "}catch(e){clearInterval(iv);window.__zrqFill=0;done=true;}},250);" +
             "return 'armed';})()"
@@ -810,6 +885,7 @@ function re(){
         getSharedPreferences("zrq", 0).getBoolean("inject", true)
 
     private fun handleUrlImpl(uri: Uri): Boolean {
+        if (uri.path?.trimEnd('/')?.endsWith("/logout") == true && isOwnHost(uri.host ?: "")) suspendAutoLogin()
         val scheme = uri.scheme ?: return false
         val host = uri.host ?: ""
         if ((scheme == "https" || scheme == "http") && isOwnHost(host)) return false
