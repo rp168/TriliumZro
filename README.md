@@ -8,7 +8,7 @@
 
 <p align="center"><img src="docs/screenshot.jpg" width="330" alt="TriliumZro 客户端"></p>
 
-## 做了什么
+## 特点
 
 | 位置 | 改动 |
 | --- | --- |
@@ -17,8 +17,6 @@
 | 标题栏右侧 | 两个图标合并成一块（左端半圆、右侧贴边），图标垂直居中 |
 | 编辑态 | 格式工具栏出现时底栏保持磨砂，工具栏停在底栏上方、不再互相遮挡；键盘弹出底栏收起时，工具栏跟着落回原位，不留空行 |
 | 兼容性 | 补齐 `Set` 代数方法、Iterator helpers、`toReversed`、`Object.groupBy`、`Promise.withResolvers` 等新 API，老 WebView 不再整页报错 |
-
-## 不做什么
 
 - 不改服务器、不改网页端：菜单项、关于页的额外内容全部由客户端在本地渲染
 - 不收集不上报任何数据
